@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: docker buildx build --target test --progress plain .
+
+      - name: Build runtime image
+        run: |
+          docker buildx build --load \
+            --build-arg "VCS_REF=${GITHUB_SHA}" \
+            --tag rentgpu-server:ci .
+
+      - name: Assert image metadata points at this repository
+        run: |
+          source_label="$(docker image inspect --format \
+            '{{index .Config.Labels "org.opencontainers.image.source"}}' \
+            rentgpu-server:ci)"
+          expected="https://github.com/${GITHUB_REPOSITORY}"
+          if [ "$source_label" != "$expected" ]; then
+            echo "image source label is '$source_label', expected '$expected'" >&2
+            exit 1
+          fi
+
+      - name: Scan for committed credentials
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

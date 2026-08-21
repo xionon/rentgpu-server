@@ -1,0 +1,3 @@
+rentgpu-supervisor
+*.gguf
+.env
