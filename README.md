@@ -106,9 +106,15 @@ Use a one-use, pre-authorized, ephemeral Tailscale auth key. Ephemeral nodes
 remove themselves from the tailnet when the container stops, which matters when
 the host is a short-lived rented GPU.
 
-`RENTGPU_TAILSCALE_HOSTNAME` is the portable way to name the node. The
-`RENTGPU_PROFILE` plus `RUNPOD_POD_ID` derivation is an optional convenience
-for RunPod and is not required.
+`RENTGPU_TAILSCALE_HOSTNAME` is the portable way to name the node. It must
+start with `rentgpu-` and otherwise be a valid DNS label, matching
+`^rentgpu-[a-z0-9](?:[a-z0-9-]{0,53}[a-z0-9])?$`. The prefix keeps these nodes
+identifiable on a tailnet shared with other machines.
+
+The `RENTGPU_PROFILE` plus `RUNPOD_POD_ID` derivation is an optional
+convenience for RunPod. It produces `rentgpu-<profile>-<pod-id-prefix>`. If
+neither an explicit hostname nor a valid profile and pod ID is present, the
+supervisor refuses to start rather than picking a name for you.
 
 ## License
 

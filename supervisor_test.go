@@ -313,7 +313,7 @@ func TestTailnetHostnameUsesRunPodIdentity(t *testing.T) {
 }
 
 func TestTailnetHostnameUsesExplicitHostnameWithoutProvider(t *testing.T) {
-	t.Setenv("RENTGPU_TAILSCALE_HOSTNAME", "inference-node-1")
+	t.Setenv("RENTGPU_TAILSCALE_HOSTNAME", "rentgpu-inference-1")
 	t.Setenv("RENTGPU_PROFILE", "")
 	t.Setenv("RUNPOD_POD_ID", "")
 	t.Setenv("RENTGPU_TAILSCALE_AUTH_KEY", "tskey-auth-test-marker")
@@ -322,7 +322,7 @@ func TestTailnetHostnameUsesExplicitHostnameWithoutProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.tailnetHostname != "inference-node-1" {
+	if config.tailnetHostname != "rentgpu-inference-1" {
 		t.Fatalf("tailnet hostname = %q", config.tailnetHostname)
 	}
 }
