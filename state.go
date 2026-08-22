@@ -21,6 +21,7 @@ type runtimeState struct {
 	totalRequests       uint64
 	lastRequestStarted  *time.Time
 	lastRequestFinished *time.Time
+	idleShutdownPending bool
 }
 
 type statusSnapshot struct {
@@ -37,6 +38,7 @@ type statusSnapshot struct {
 	TotalRequests           uint64     `json:"total_requests"`
 	LastRequestStartedAt    *time.Time `json:"last_request_started_at,omitempty"`
 	LastRequestFinishedAt   *time.Time `json:"last_request_finished_at,omitempty"`
+	IdleShutdownPending     bool       `json:"idle_shutdown_pending"`
 	SupervisorStartedAt     time.Time  `json:"supervisor_started_at"`
 	SupervisorUptimeSeconds int64      `json:"supervisor_uptime_seconds"`
 }
@@ -102,7 +104,7 @@ func (s *runtimeState) setModelReady(ready bool, now time.Time) {
 func (s *runtimeState) canProxy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.childState == "running" && s.modelReady
+	return s.childState == "running" && s.modelReady && !s.idleShutdownPending
 }
 
 func (s *runtimeState) childExited() bool {
@@ -111,8 +113,12 @@ func (s *runtimeState) childExited() bool {
 	return s.childState == "exited"
 }
 
-func (s *runtimeState) beginRequest(now time.Time) func() {
+func (s *runtimeState) beginRequest(now time.Time) (func(), bool) {
 	s.mu.Lock()
+	if s.childState != "running" || !s.modelReady || s.idleShutdownPending {
+		s.mu.Unlock()
+		return nil, false
+	}
 	now = now.UTC()
 	s.activeRequests++
 	s.totalRequests++
@@ -127,7 +133,31 @@ func (s *runtimeState) beginRequest(now time.Time) func() {
 			s.activeRequests--
 		}
 		s.lastRequestFinished = &finishedAt
+	}, true
+}
+
+func (s *runtimeState) claimIdleShutdown(now time.Time, idleTimeout time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if idleTimeout <= 0 || s.idleShutdownPending || !s.modelReady || s.activeRequests != 0 {
+		return false
 	}
+	baseline := s.modelReadyAt
+	if s.lastRequestFinished != nil {
+		baseline = s.lastRequestFinished
+	}
+	if baseline == nil || now.Before(baseline.Add(idleTimeout)) {
+		return false
+	}
+	s.idleShutdownPending = true
+	return true
+}
+
+func (s *runtimeState) cancelIdleShutdown() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.idleShutdownPending = false
 }
 
 func (s *runtimeState) snapshot(now time.Time) statusSnapshot {
@@ -148,6 +178,7 @@ func (s *runtimeState) snapshot(now time.Time) statusSnapshot {
 		TotalRequests:           s.totalRequests,
 		LastRequestStartedAt:    s.lastRequestStarted,
 		LastRequestFinishedAt:   s.lastRequestFinished,
+		IdleShutdownPending:     s.idleShutdownPending,
 		SupervisorStartedAt:     s.startedAt,
 		SupervisorUptimeSeconds: int64(now.Sub(s.startedAt).Seconds()),
 	}

@@ -24,13 +24,33 @@ Environment variables:
 - `RENTGPU_TAILSCALE_STATE_DIR` — ephemeral node state, default `/tmp/rentgpu-tsnet`.
 - `RENTGPU_CHILD_UID` / `RENTGPU_CHILD_GID` — the unprivileged user llama.cpp
   runs as, default `65534`. Must not be `0`.
+- `RENTGPU_IDLE_TIMEOUT` — optional positive Go duration such as `15m`. When
+  set, `RUNPOD_POD_ID` and RunPod's pod-scoped `RUNPOD_API_KEY` must also be
+  present.
 
 All other environment variables remain available to llama.cpp. The supervisor
 overrides `LLAMA_ARG_HOST` and `LLAMA_ARG_PORT` for the child.
 
 `GET /status` remains available after child failure and reports child state,
-model readiness, active and total request counts, and lifecycle timestamps.
-Other paths proxy to llama.cpp only while its health endpoint is ready.
+model readiness, active and total request counts, idle-shutdown state, and
+lifecycle timestamps. Other paths proxy to llama.cpp only while its health
+endpoint is ready.
+
+## Idle self-termination
+
+When `RENTGPU_IDLE_TIMEOUT` is configured, the interval begins when the model
+first becomes ready and resets when the last activity-bearing response ends.
+Normal and streaming responses remain active until the reverse proxy finishes
+them, so they block deletion across the idle threshold. `/status`, `/health`,
+`/metrics`, and `/v1/models` are probes and do not extend the interval.
+
+At expiry the supervisor atomically blocks new inference, logs a fixed
+lifecycle reason, and makes one `runpodctl remove pod $RUNPOD_POD_ID` attempt.
+The legacy command shape is intentional: RunPod's current pod-scoped
+credential path rejects the newer noun-first self-command
+([runpodctl#293](https://github.com/runpod/runpodctl/issues/293)). CLI stdout,
+stderr, and errors are discarded. A failed attempt is not retried; serving
+resumes and the independent provider hard deadline remains the fallback.
 
 Before loading a model, the supervisor runs `llama-server --list-devices` with
 the same unprivileged identity and filtered environment used for inference. It
@@ -51,6 +71,10 @@ and child arguments are never written by the supervisor. Tests drive a marker
 through request, response, status, cancellation, child-output, and child-exit
 paths. Tailscale's verbose and user log callbacks are disabled. Credential
 variables are removed from the child environment.
+
+Idle deletion necessarily gives `runpodctl` the supervisor's inherited
+pod-scoped credential. The command receives only the validated Pod ID, and its
+stdout, stderr, and returned error are never logged or exposed through status.
 
 The image declares no public inference port, and the listener port must not be
 mapped, forwarded, or proxied by the host provider. Doing so would place
