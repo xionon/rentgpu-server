@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+ARG GO_IMAGE=docker.io/library/golang:1.25.7-bookworm@sha256:564e366a28ad1d70f460a2b97d1d299a562f08707eb0ecb24b659e5bd6c108e1
+ARG OLLAMA_IMAGE=docker.io/ollama/ollama@sha256:ab903927dcb081c6d3780b54a7b6de4fda6a65cb9799e4f047a34ba9511b9c78
+
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY *.go ./
+COPY cmd/ollama-adapter ./cmd/ollama-adapter
+RUN --mount=type=cache,target=/root/.cache/go-build go test ./...
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/rentgpu-supervisor . \
+    && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/ollama-adapter ./cmd/ollama-adapter
+
+FROM ${OLLAMA_IMAGE} AS runtime
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.title="rentgpu-server-ollama" \
+      org.opencontainers.image.description="Tailnet-only Ollama adapter for disposable GGUF testing" \
+      org.opencontainers.image.source="https://github.com/xionon/rentgpu-server" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.revision=$VCS_REF
+RUN mkdir -p /workspace/storyforge-ollama/models \
+    && chown -R 65534:65534 /workspace/storyforge-ollama
+COPY --from=build /out/rentgpu-supervisor /usr/local/bin/rentgpu-supervisor
+COPY --from=build /out/ollama-adapter /usr/local/bin/ollama-adapter
+ENV RENTGPU_LISTEN_ADDR=:8080 \
+    RENTGPU_CHILD_ADDR=127.0.0.1:8081 \
+    RENTGPU_LLAMA_SERVER=/usr/local/bin/ollama-adapter \
+    RENTGPU_TAILSCALE_STATE_DIR=/tmp/rentgpu-tsnet \
+    LLAMA_ARG_HOST=127.0.0.1 \
+    LLAMA_ARG_PORT=8081
+HEALTHCHECK NONE
+ENTRYPOINT ["/usr/local/bin/rentgpu-supervisor"]
+CMD []
