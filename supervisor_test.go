@@ -13,6 +13,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"runtime"
+	"path/filepath"
+	"syscall"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -395,6 +398,72 @@ func TestChildCredentialAcceptsAnExplicitUnprivilegedID(t *testing.T) {
 	}
 	if config.childUID != 1000 || config.childGID != 1000 {
 		t.Fatalf("uid=%d gid=%d", config.childUID, config.childGID)
+	}
+}
+
+func TestChildProcessActuallyRunsAsTheConfiguredUser(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("privilege separation is Linux-only")
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("dropping privileges requires root")
+	}
+
+	// A real spawn, not a configuration assertion. The other tests build a
+	// runtimeConfig literal that leaves childUID at zero, so they exercise the
+	// root path only and would not notice if the credential never applied.
+	const wantUID = 65534
+	// Not t.TempDir(): it nests the leaf under a 0700 root-owned parent, so an
+	// unprivileged child cannot traverse in. That is the same failure a model
+	// directory will produce on a real host if it is not readable by this UID.
+	directory, err := os.MkdirTemp("", "rentgpu-child-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	if err := os.Chmod(directory, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(directory, "uid")
+
+	state := newRuntimeState(time.Now())
+	config := runtimeConfig{
+		childAddr:         "127.0.0.1:1",
+		childBinary:       "/bin/sh",
+		childArgs:         []string{"-c", "id -u > " + report},
+		readinessInterval: 10 * time.Millisecond,
+		childUID:          wantUID,
+		childGID:          wantUID,
+	}
+	<-newChildProcess(config, state, log.New(io.Discard, "", 0)).start(context.Background())
+
+	recorded, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatalf("child produced no uid report: %v", err)
+	}
+	if got := strings.TrimSpace(string(recorded)); got != "65534" {
+		t.Fatalf("child ran as uid %s, want %d", got, wantUID)
+	}
+
+	info, err := os.Stat(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner := info.Sys().(*syscall.Stat_t).Uid; owner != wantUID {
+		t.Fatalf("child wrote as uid %d, want %d", owner, wantUID)
+	}
+}
+
+func TestChildCredentialDropsSupplementaryGroups(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("privilege separation is Linux-only")
+	}
+	credential := childCredential(65534, 65534)
+	if credential == nil {
+		t.Fatal("no credential for an unprivileged child")
+	}
+	if credential.Credential.NoSetGroups {
+		t.Fatal("NoSetGroups leaves the child holding root's supplementary groups")
 	}
 }
 
