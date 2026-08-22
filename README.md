@@ -1,6 +1,6 @@
 # rentgpu server image
 
-This image extends the official digest-pinned llama.cpp CUDA 13 server image
+This image extends the official digest-pinned llama.cpp CUDA 12.8 server image
 with one static Go supervisor. The supervisor owns a tailnet-only `tsnet`
 listener and starts `llama-server` on a separate loopback-only port.
 
