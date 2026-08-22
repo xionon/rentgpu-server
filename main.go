@@ -52,6 +52,7 @@ func main() {
 	}()
 
 	_ = newChildProcess(config, state, logger).start(ctx)
+	go monitorIdle(ctx, config, state, logger, deleteCurrentPod)
 	logger.Printf("supervisor listening on tailnet as %s", config.tailnetHostname)
 	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Print("supervisor stopped unexpectedly")

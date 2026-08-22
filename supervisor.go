@@ -28,6 +28,7 @@ const (
 	defaultChildGID                = 65534
 	defaultReadinessInterval       = 250 * time.Millisecond
 	defaultAcceleratorProbeTimeout = 10 * time.Second
+	defaultIdleCheckInterval       = time.Second
 	acceleratorProbeOutputLimit    = 64 * 1024
 	podIDPrefixLength              = 6
 )
@@ -52,6 +53,9 @@ type runtimeConfig struct {
 	childGID           uint32
 	requireAccelerator bool
 	readinessInterval  time.Duration
+	idleTimeout        time.Duration
+	idleCheckInterval  time.Duration
+	podID              string
 }
 
 func configFromEnvironment(args []string) (runtimeConfig, error) {
@@ -71,6 +75,7 @@ func configFromEnvironment(args []string) (runtimeConfig, error) {
 		childGID:           defaultChildGID,
 		requireAccelerator: true,
 		readinessInterval:  defaultReadinessInterval,
+		idleCheckInterval:  defaultIdleCheckInterval,
 	}
 
 	host, port, err := net.SplitHostPort(config.childAddr)
@@ -104,6 +109,19 @@ func configFromEnvironment(args []string) (runtimeConfig, error) {
 	}
 	config.childUID = uid
 	config.childGID = gid
+
+	if idleTimeout := os.Getenv("RENTGPU_IDLE_TIMEOUT"); idleTimeout != "" {
+		parsed, err := time.ParseDuration(idleTimeout)
+		if err != nil || parsed <= 0 {
+			return runtimeConfig{}, errors.New("invalid idle timeout")
+		}
+		podID := strings.ToLower(os.Getenv("RUNPOD_POD_ID"))
+		if !podIDPattern.MatchString(podID) || os.Getenv("RUNPOD_API_KEY") == "" {
+			return runtimeConfig{}, errors.New("invalid idle deletion configuration")
+		}
+		config.idleTimeout = parsed
+		config.podID = podID
+	}
 
 	config.childArgs = append(config.childArgs, "--host", host, "--port", port)
 	return config, nil
@@ -181,14 +199,30 @@ func (s *supervisor) ServeHTTP(writer http.ResponseWriter, request *http.Request
 		return
 	}
 
-	if !s.state.canProxy() {
+	if isActivityBearingRequest(request) {
+		finish, accepted := s.state.beginRequest(time.Now())
+		if !accepted {
+			http.Error(writer, "inference backend unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		defer finish()
+	} else if !s.state.canProxy() {
 		http.Error(writer, "inference backend unavailable", http.StatusServiceUnavailable)
 		return
 	}
-
-	finish := s.state.beginRequest(time.Now())
-	defer finish()
 	s.proxy.ServeHTTP(writer, request)
+}
+
+func isActivityBearingRequest(request *http.Request) bool {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		return true
+	}
+	switch request.URL.Path {
+	case "/health", "/metrics", "/v1/models":
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *supervisor) serveStatus(writer http.ResponseWriter, request *http.Request) {
