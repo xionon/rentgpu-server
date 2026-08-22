@@ -16,10 +16,10 @@ Environment variables:
 - `RENTGPU_LISTEN_ADDR` — tailnet listener, default `:8080`.
 - `RENTGPU_CHILD_ADDR` — required to be loopback, default `127.0.0.1:8081`.
 - `RENTGPU_LLAMA_SERVER` — child executable, default `/app/llama-server`.
-- `RENTGPU_PROFILE` — profile name used with RunPod's automatic
-  `RUNPOD_POD_ID` to derive `rentgpu-<profile>-<pod-id-prefix>`.
-- `RENTGPU_TAILSCALE_HOSTNAME` — optional explicit hostname override for local
-  testing; serving Pods derive it from the two variables above.
+- `RENTGPU_TAILSCALE_HOSTNAME` — tailnet node name. Must match
+  `^rentgpu-[a-z0-9](?:[a-z0-9-]{0,53}[a-z0-9])?$`.
+- `RENTGPU_PROFILE` — optional. With RunPod's automatic `RUNPOD_POD_ID` it
+  derives `rentgpu-<profile>-<pod-id-prefix>` when no explicit hostname is set.
 - `RENTGPU_TAILSCALE_AUTH_KEY` — one-use auth key; never passed to llama.cpp.
 - `RENTGPU_TAILSCALE_STATE_DIR` — ephemeral node state, default `/tmp/rentgpu-tsnet`.
 
@@ -42,26 +42,12 @@ Request paths, queries, headers, bodies, response bodies, environment values,
 and child arguments are never written by the supervisor. Tests drive a marker
 through request, response, status, cancellation, child-output, and child-exit
 paths. Tailscale's verbose and user log callbacks are disabled. Credential
-variables are removed from the child environment. The image audit separately
-checks history, extracted filenames, and the shipped binary.
+variables are removed from the child environment.
 
-The image declares no public inference port. RunPod SSH can be enabled for
-bring-up, but RunPod must not map or proxy port 8080.
-
-## Repository commands
-
-From the repository root:
-
-```text
-just rentgpu image-test
-just rentgpu image-build
-just rentgpu image-audit
-just rentgpu image-publish
-just rentgpu image-pin sha256:<digest>
-```
-
-Build and test target `linux/amd64`. Publication refuses a dirty worktree and
-uses `ghcr.io/xionon/rentgpu-server:<12-character-commit>`.
+The image declares no public inference port, and the listener port must not be
+mapped, forwarded, or proxied by the host provider. Doing so would place
+inference on a public interface, which is the thing the tailnet listener exists
+to avoid.
 
 ## Security invariants
 
@@ -91,13 +77,10 @@ The base images are pinned by digest. Update them deliberately, one at a time.
 
 ## Running
 
-The entrypoint is `rentgpu-supervisor`. Every container argument is forwarded
-to `llama-server`.
-
 ```bash
 docker run --rm --gpus all \
   -e RENTGPU_TAILSCALE_AUTH_KEY="$TS_AUTHKEY" \
-  -e RENTGPU_TAILSCALE_HOSTNAME=inference-node-1 \
+  -e RENTGPU_TAILSCALE_HOSTNAME=rentgpu-inference-1 \
   -v /models:/models \
   rentgpu-server -m /models/model.gguf
 ```
