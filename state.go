@@ -13,6 +13,8 @@ type runtimeState struct {
 	childStartedAt      *time.Time
 	childExitedAt       *time.Time
 	childExitCode       *int
+	acceleratorState    string
+	acceleratorDevices  int
 	modelReady          bool
 	modelReadyAt        *time.Time
 	activeRequests      uint64
@@ -27,6 +29,8 @@ type statusSnapshot struct {
 	ChildStartedAt          *time.Time `json:"child_started_at,omitempty"`
 	ChildExitedAt           *time.Time `json:"child_exited_at,omitempty"`
 	ChildExitCode           *int       `json:"child_exit_code,omitempty"`
+	AcceleratorState        string     `json:"accelerator_state"`
+	AcceleratorDeviceCount  int        `json:"accelerator_device_count"`
 	ModelReady              bool       `json:"model_ready"`
 	ModelReadyAt            *time.Time `json:"model_ready_at,omitempty"`
 	ActiveRequests          uint64     `json:"active_requests"`
@@ -39,9 +43,24 @@ type statusSnapshot struct {
 
 func newRuntimeState(now time.Time) *runtimeState {
 	return &runtimeState{
-		startedAt:  now.UTC(),
-		childState: "starting",
+		startedAt:        now.UTC(),
+		childState:       "starting",
+		acceleratorState: "unchecked",
 	}
+}
+
+func (s *runtimeState) markAcceleratorReady(deviceCount int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.acceleratorState = "ready"
+	s.acceleratorDevices = deviceCount
+}
+
+func (s *runtimeState) markAcceleratorUnavailable() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.acceleratorState = "unavailable"
+	s.acceleratorDevices = 0
 }
 
 func (s *runtimeState) markChildRunning(now time.Time) {
@@ -121,6 +140,8 @@ func (s *runtimeState) snapshot(now time.Time) statusSnapshot {
 		ChildStartedAt:          s.childStartedAt,
 		ChildExitedAt:           s.childExitedAt,
 		ChildExitCode:           s.childExitCode,
+		AcceleratorState:        s.acceleratorState,
+		AcceleratorDeviceCount:  s.acceleratorDevices,
 		ModelReady:              s.modelReady,
 		ModelReadyAt:            s.modelReadyAt,
 		ActiveRequests:          s.activeRequests,

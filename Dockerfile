@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 
 ARG GO_IMAGE=docker.io/library/golang:1.25.7-bookworm@sha256:564e366a28ad1d70f460a2b97d1d299a562f08707eb0ecb24b659e5bd6c108e1
-ARG LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda13-b10236@sha256:c76ef7b03c2f6bf74176344ed97caefb40c2ec3cadc15b419fbc69fdd4b97497
+ARG LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda12-b10236@sha256:fd68d13013141833e8214ecad6e1fbefb532db6a00b980cdecfe33603dbf2675
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
 WORKDIR /src

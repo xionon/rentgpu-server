@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,14 +20,16 @@ import (
 )
 
 const (
-	defaultListenAddr        = ":8080"
-	defaultChildAddr         = "127.0.0.1:8081"
-	defaultChildBinary       = "/app/llama-server"
-	defaultTailnetStateDir   = "/tmp/rentgpu-tsnet"
-	defaultChildUID          = 65534
-	defaultChildGID          = 65534
-	defaultReadinessInterval = 250 * time.Millisecond
-	podIDPrefixLength        = 6
+	defaultListenAddr              = ":8080"
+	defaultChildAddr               = "127.0.0.1:8081"
+	defaultChildBinary             = "/app/llama-server"
+	defaultTailnetStateDir         = "/tmp/rentgpu-tsnet"
+	defaultChildUID                = 65534
+	defaultChildGID                = 65534
+	defaultReadinessInterval       = 250 * time.Millisecond
+	defaultAcceleratorProbeTimeout = 10 * time.Second
+	acceleratorProbeOutputLimit    = 64 * 1024
+	podIDPrefixLength              = 6
 )
 
 var (
@@ -34,19 +37,21 @@ var (
 	tailnetAuthKeyPattern  = regexp.MustCompile(`^tskey-auth-[A-Za-z0-9-]+$`)
 	profileNamePattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	podIDPattern           = regexp.MustCompile(`^[a-z0-9]{6,}$`)
+	cudaDevicePattern      = regexp.MustCompile(`(?m)^[[:space:]]*CUDA[0-9]+:`)
 )
 
 type runtimeConfig struct {
-	listenAddr        string
-	childAddr         string
-	childBinary       string
-	childArgs         []string
-	tailnetHostname   string
-	tailnetAuthKey    string
-	tailnetStateDir   string
-	childUID          uint32
-	childGID          uint32
-	readinessInterval time.Duration
+	listenAddr         string
+	childAddr          string
+	childBinary        string
+	childArgs          []string
+	tailnetHostname    string
+	tailnetAuthKey     string
+	tailnetStateDir    string
+	childUID           uint32
+	childGID           uint32
+	requireAccelerator bool
+	readinessInterval  time.Duration
 }
 
 func configFromEnvironment(args []string) (runtimeConfig, error) {
@@ -55,16 +60,17 @@ func configFromEnvironment(args []string) (runtimeConfig, error) {
 		return runtimeConfig{}, err
 	}
 	config := runtimeConfig{
-		listenAddr:        envOrDefault("RENTGPU_LISTEN_ADDR", defaultListenAddr),
-		childAddr:         envOrDefault("RENTGPU_CHILD_ADDR", defaultChildAddr),
-		childBinary:       envOrDefault("RENTGPU_LLAMA_SERVER", defaultChildBinary),
-		childArgs:         append([]string(nil), args...),
-		tailnetHostname:   tailnetHostname,
-		tailnetAuthKey:    os.Getenv("RENTGPU_TAILSCALE_AUTH_KEY"),
-		tailnetStateDir:   envOrDefault("RENTGPU_TAILSCALE_STATE_DIR", defaultTailnetStateDir),
-		childUID:          defaultChildUID,
-		childGID:          defaultChildGID,
-		readinessInterval: defaultReadinessInterval,
+		listenAddr:         envOrDefault("RENTGPU_LISTEN_ADDR", defaultListenAddr),
+		childAddr:          envOrDefault("RENTGPU_CHILD_ADDR", defaultChildAddr),
+		childBinary:        envOrDefault("RENTGPU_LLAMA_SERVER", defaultChildBinary),
+		childArgs:          append([]string(nil), args...),
+		tailnetHostname:    tailnetHostname,
+		tailnetAuthKey:     os.Getenv("RENTGPU_TAILSCALE_AUTH_KEY"),
+		tailnetStateDir:    envOrDefault("RENTGPU_TAILSCALE_STATE_DIR", defaultTailnetStateDir),
+		childUID:           defaultChildUID,
+		childGID:           defaultChildGID,
+		requireAccelerator: true,
+		readinessInterval:  defaultReadinessInterval,
 	}
 
 	host, port, err := net.SplitHostPort(config.childAddr)
@@ -222,6 +228,19 @@ func newChildProcess(config runtimeConfig, state *runtimeState, logger *log.Logg
 
 func (child *childProcess) start(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
+	if child.config.requireAccelerator {
+		deviceCount, err := child.probeAccelerator(ctx)
+		if err != nil {
+			child.state.markAcceleratorUnavailable()
+			child.state.markChildExited(time.Now(), -1)
+			child.logger.Print("accelerator preflight failed")
+			close(done)
+			return done
+		}
+		child.state.markAcceleratorReady(deviceCount)
+		child.logger.Printf("accelerator preflight passed (cuda_devices=%d)", deviceCount)
+	}
+
 	command := exec.CommandContext(ctx, child.config.childBinary, child.config.childArgs...)
 	command.Env = childEnvironment(os.Environ(), child.config.childAddr)
 	command.SysProcAttr = childCredential(child.config.childUID, child.config.childGID)
@@ -254,6 +273,53 @@ func (child *childProcess) start(ctx context.Context) <-chan struct{} {
 		child.logger.Printf("child exited (code=%d)", exitCode)
 	}()
 	return done
+}
+
+func (child *childProcess) probeAccelerator(ctx context.Context) (int, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, defaultAcceleratorProbeTimeout)
+	defer cancel()
+
+	command := exec.CommandContext(probeCtx, child.config.childBinary, "--list-devices")
+	command.Env = childEnvironment(os.Environ(), child.config.childAddr)
+	command.SysProcAttr = childCredential(child.config.childUID, child.config.childGID)
+	command.Stdin = nil
+	stdout := newCappedBuffer(acceleratorProbeOutputLimit)
+	stderr := newCappedBuffer(acceleratorProbeOutputLimit)
+	command.Stdout = stdout
+	command.Stderr = stderr
+	if err := command.Run(); err != nil {
+		return 0, errors.New("accelerator probe command failed")
+	}
+
+	deviceCount := len(cudaDevicePattern.FindAllString(stdout.String()+"\n"+stderr.String(), -1))
+	if deviceCount == 0 {
+		return 0, errors.New("no CUDA accelerator detected")
+	}
+	return deviceCount, nil
+}
+
+type cappedBuffer struct {
+	buffer bytes.Buffer
+	limit  int
+}
+
+func newCappedBuffer(limit int) *cappedBuffer {
+	return &cappedBuffer{limit: limit}
+}
+
+func (buffer *cappedBuffer) Write(data []byte) (int, error) {
+	written := len(data)
+	if remaining := buffer.limit - buffer.buffer.Len(); remaining > 0 {
+		if len(data) > remaining {
+			data = data[:remaining]
+		}
+		_, _ = buffer.buffer.Write(data)
+	}
+	return written, nil
+}
+
+func (buffer *cappedBuffer) String() string {
+	return buffer.buffer.String()
 }
 
 func childEnvironment(environment []string, childAddr string) []string {
