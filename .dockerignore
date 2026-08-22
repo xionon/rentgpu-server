@@ -2,3 +2,6 @@
 !go.mod
 !go.sum
 !*.go
+!cmd/
+!cmd/ollama-adapter/
+!cmd/ollama-adapter/*.go
