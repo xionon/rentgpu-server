@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"os"
 
@@ -15,6 +16,13 @@ type tailnetNode interface {
 func newTailnetNode(config runtimeConfig) (tailnetNode, error) {
 	if err := os.MkdirAll(config.tailnetStateDir, 0o700); err != nil {
 		return nil, err
+	}
+
+	// MkdirAll leaves an existing directory's mode alone. The child runs as a
+	// different unprivileged user, so tighten it unconditionally: these are the
+	// tailnet node keys.
+	if err := os.Chmod(config.tailnetStateDir, 0o700); err != nil {
+		return nil, errors.New("cannot secure tailnet state directory")
 	}
 
 	return &tsnet.Server{

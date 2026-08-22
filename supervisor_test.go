@@ -353,6 +353,51 @@ func TestTailnetConfigurationRejectsSecretBearingErrors(t *testing.T) {
 	}
 }
 
+func TestChildRunsAsAnUnprivilegedUserByDefault(t *testing.T) {
+	t.Setenv("RENTGPU_TAILSCALE_HOSTNAME", "rentgpu-inference-1")
+	t.Setenv("RENTGPU_TAILSCALE_AUTH_KEY", "tskey-auth-test-marker")
+	t.Setenv("RENTGPU_CHILD_UID", "")
+	t.Setenv("RENTGPU_CHILD_GID", "")
+
+	config, err := configFromEnvironment(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.childUID == 0 || config.childGID == 0 {
+		t.Fatalf("child would run as root (uid=%d gid=%d)", config.childUID, config.childGID)
+	}
+}
+
+func TestChildCredentialCannotBeSetToRoot(t *testing.T) {
+	for _, name := range []string{"RENTGPU_CHILD_UID", "RENTGPU_CHILD_GID"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("RENTGPU_TAILSCALE_HOSTNAME", "rentgpu-inference-1")
+			t.Setenv("RENTGPU_TAILSCALE_AUTH_KEY", "tskey-auth-test-marker")
+			t.Setenv(name, "0")
+
+			if _, err := configFromEnvironment(nil); err == nil {
+				t.Fatalf("%s=0 accepted; child would share the supervisor's UID "+
+					"and could read its credentials through /proc", name)
+			}
+		})
+	}
+}
+
+func TestChildCredentialAcceptsAnExplicitUnprivilegedID(t *testing.T) {
+	t.Setenv("RENTGPU_TAILSCALE_HOSTNAME", "rentgpu-inference-1")
+	t.Setenv("RENTGPU_TAILSCALE_AUTH_KEY", "tskey-auth-test-marker")
+	t.Setenv("RENTGPU_CHILD_UID", "1000")
+	t.Setenv("RENTGPU_CHILD_GID", "1000")
+
+	config, err := configFromEnvironment(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.childUID != 1000 || config.childGID != 1000 {
+		t.Fatalf("uid=%d gid=%d", config.childUID, config.childGID)
+	}
+}
+
 func TestSecretsAreNotPassedToLlamaChild(t *testing.T) {
 	marker := "credential-marker-4af87b"
 	environment := []string{

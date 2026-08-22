@@ -22,6 +22,8 @@ Environment variables:
   derives `rentgpu-<profile>-<pod-id-prefix>` when no explicit hostname is set.
 - `RENTGPU_TAILSCALE_AUTH_KEY` — one-use auth key; never passed to llama.cpp.
 - `RENTGPU_TAILSCALE_STATE_DIR` — ephemeral node state, default `/tmp/rentgpu-tsnet`.
+- `RENTGPU_CHILD_UID` / `RENTGPU_CHILD_GID` — the unprivileged user llama.cpp
+  runs as, default `65534`. Must not be `0`.
 
 All other environment variables remain available to llama.cpp. The supervisor
 overrides `LLAMA_ARG_HOST` and `LLAMA_ARG_PORT` for the child.
@@ -65,6 +67,18 @@ configuration cannot switch them off.
 - The Tailscale auth key is removed from the child process environment and is
   never written to logs or status output. Configuration errors that involve a
   credential are reported without echoing its value.
+- llama.cpp runs under a distinct unprivileged UID. Removing a variable from
+  the child's environment does not hide it from a process sharing the
+  supervisor's UID, which could read `/proc/1/environ` and the tailnet node
+  keys directly. `RENTGPU_CHILD_UID` and `RENTGPU_CHILD_GID` are rejected when
+  set to `0`, and the state directory is `0700` and owned by the supervisor.
+
+### Model file permissions
+
+Because llama.cpp no longer runs as root, model files and any GPU device nodes
+must be readable by `RENTGPU_CHILD_UID`. Models written by a root bootstrap
+process at mode `0644` are fine. If yours are not, set `RENTGPU_CHILD_UID` to
+the owning user rather than reaching for `0`, which the supervisor refuses.
 
 ## Building
 

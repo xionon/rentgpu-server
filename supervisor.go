@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,8 @@ const (
 	defaultChildAddr         = "127.0.0.1:8081"
 	defaultChildBinary       = "/app/llama-server"
 	defaultTailnetStateDir   = "/tmp/rentgpu-tsnet"
+	defaultChildUID          = 65534
+	defaultChildGID          = 65534
 	defaultReadinessInterval = 250 * time.Millisecond
 	podIDPrefixLength        = 6
 )
@@ -41,6 +44,8 @@ type runtimeConfig struct {
 	tailnetHostname   string
 	tailnetAuthKey    string
 	tailnetStateDir   string
+	childUID          uint32
+	childGID          uint32
 	readinessInterval time.Duration
 }
 
@@ -57,6 +62,8 @@ func configFromEnvironment(args []string) (runtimeConfig, error) {
 		tailnetHostname:   tailnetHostname,
 		tailnetAuthKey:    os.Getenv("RENTGPU_TAILSCALE_AUTH_KEY"),
 		tailnetStateDir:   envOrDefault("RENTGPU_TAILSCALE_STATE_DIR", defaultTailnetStateDir),
+		childUID:          defaultChildUID,
+		childGID:          defaultChildGID,
 		readinessInterval: defaultReadinessInterval,
 	}
 
@@ -81,6 +88,17 @@ func configFromEnvironment(args []string) (runtimeConfig, error) {
 		return runtimeConfig{}, errors.New("invalid tailnet state directory")
 	}
 
+	uid, err := unprivilegedIDFromEnvironment("RENTGPU_CHILD_UID", defaultChildUID)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	gid, err := unprivilegedIDFromEnvironment("RENTGPU_CHILD_GID", defaultChildGID)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	config.childUID = uid
+	config.childGID = gid
+
 	config.childArgs = append(config.childArgs, "--host", host, "--port", port)
 	return config, nil
 }
@@ -96,6 +114,26 @@ func tailnetHostnameFromEnvironment() (string, error) {
 		return "", errors.New("invalid tailnet identity")
 	}
 	return "rentgpu-" + profile + "-" + podID[:podIDPrefixLength], nil
+}
+
+// unprivilegedIDFromEnvironment refuses zero. Filtering the child's environment
+// does not isolate a credential when both processes share a UID: the child can
+// read the supervisor's environment through /proc/1/environ and its tailnet
+// node keys out of the state directory. The separation is what enforces the
+// isolation, so it cannot be configured away.
+func unprivilegedIDFromEnvironment(name string, fallback uint32) (uint32, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		return 0, errors.New("invalid " + name)
+	}
+	if parsed == 0 {
+		return 0, errors.New(name + " must not be root")
+	}
+	return uint32(parsed), nil
 }
 
 func envOrDefault(name, fallback string) string {
@@ -186,6 +224,7 @@ func (child *childProcess) start(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
 	command := exec.CommandContext(ctx, child.config.childBinary, child.config.childArgs...)
 	command.Env = childEnvironment(os.Environ(), child.config.childAddr)
+	command.SysProcAttr = childCredential(child.config.childUID, child.config.childGID)
 	command.Stdin = nil
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
