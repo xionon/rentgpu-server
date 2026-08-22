@@ -32,6 +32,12 @@ overrides `LLAMA_ARG_HOST` and `LLAMA_ARG_PORT` for the child.
 model readiness, active and total request counts, and lifecycle timestamps.
 Other paths proxy to llama.cpp only while its health endpoint is ready.
 
+Before loading a model, the supervisor runs `llama-server --list-devices` with
+the same unprivileged identity and filtered environment used for inference. It
+refuses to start the serving child unless at least one CUDA device is visible.
+`GET /status` reports only the resulting accelerator state and device count;
+the bounded probe output is never logged or returned.
+
 ## Logging and data handling
 
 The supervisor emits only lifecycle messages and the numeric child exit code.

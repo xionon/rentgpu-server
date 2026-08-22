@@ -12,12 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"runtime"
-	"path/filepath"
-	"syscall"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -276,6 +276,74 @@ func TestChildOutputIsDiscarded(t *testing.T) {
 	}
 }
 
+func TestAcceleratorPreflightAcceptsCudaDevice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper is Unix-specific")
+	}
+
+	binary := filepath.Join(t.TempDir(), "llama-server")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf 'Available devices:\\n  CUDA0: NVIDIA Test GPU\\n' >&2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := runtimeConfig{childAddr: "127.0.0.1:1", childBinary: binary}
+	devices, err := newChildProcess(config, newRuntimeState(time.Now()), log.New(io.Discard, "", 0)).probeAccelerator(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if devices != 1 {
+		t.Fatalf("CUDA device count = %d", devices)
+	}
+}
+
+func TestAcceleratorPreflightFailsClosedWithoutLeakingOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper is Unix-specific")
+	}
+
+	directory := t.TempDir()
+	binary := filepath.Join(directory, "llama-server")
+	startedMarker := filepath.Join(directory, "serving-child-started")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--list-devices\" ]; then printf '%s\\n' '" + sensitiveMarker + "' >&2; exit 0; fi\n" +
+		"touch '" + startedMarker + "'\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	state := newRuntimeState(time.Now())
+	logs := &bytes.Buffer{}
+	config := runtimeConfig{
+		childAddr:          "127.0.0.1:1",
+		childBinary:        binary,
+		requireAccelerator: true,
+	}
+	<-newChildProcess(config, state, log.New(logs, "", 0)).start(context.Background())
+
+	snapshot := state.snapshot(time.Now())
+	if snapshot.AcceleratorState != "unavailable" || snapshot.AcceleratorDeviceCount != 0 ||
+		snapshot.ChildState != "exited" {
+		t.Fatalf("unexpected failed-preflight state: %+v", snapshot)
+	}
+	if _, err := os.Stat(startedMarker); !os.IsNotExist(err) {
+		t.Fatal("serving child started after accelerator preflight failure")
+	}
+	if strings.Contains(logs.String(), sensitiveMarker) {
+		t.Fatal("accelerator probe output escaped through supervisor logs")
+	}
+}
+
+func TestAcceleratorProbeOutputIsBounded(t *testing.T) {
+	buffer := newCappedBuffer(4)
+	input := []byte("abcdefgh")
+	written, err := buffer.Write(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written != len(input) || buffer.String() != "abcd" {
+		t.Fatalf("bounded write = (%d, %q)", written, buffer.String())
+	}
+}
+
 func TestConfigurationForcesPrivateChildBinding(t *testing.T) {
 	t.Setenv("RENTGPU_CHILD_ADDR", "127.0.0.1:9911")
 	t.Setenv("RENTGPU_LLAMA_SERVER", "/app/llama-server")
@@ -287,6 +355,9 @@ func TestConfigurationForcesPrivateChildBinding(t *testing.T) {
 	}
 	if got := strings.Join(config.childArgs[len(config.childArgs)-4:], " "); got != "--host 127.0.0.1 --port 9911" {
 		t.Fatalf("forced child binding = %q", got)
+	}
+	if !config.requireAccelerator {
+		t.Fatal("runtime configuration does not require a CUDA accelerator")
 	}
 
 	for _, args := range [][]string{{"--host", "0.0.0.0"}, {"--port=8080"}, {"-p", "8080"}} {
